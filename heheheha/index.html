@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Clash Royale Emoji Detector</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/facemesh"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/face-landmarks-detection"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/handpose"></script>
+    <style>
+      body {
+        font-family: Arial, sans-serif;
+        max-width: 1200px;
+        margin: 0 auto;
+        padding: 20px;
+        background: #1a1a2e;
+        color: #eee;
+      }
+      h1 {
+        color: #f39c12;
+      }
+      .container {
+        display: flex;
+        gap: 20px;
+        flex-wrap: wrap;
+      }
+      .video-container {
+        position: relative;
+        flex: 1;
+        min-width: 400px;
+      }
+      video,
+      canvas {
+        width: 100%;
+        border-radius: 10px;
+        border: 3px solid #f39c12;
+      }
+      canvas {
+        position: absolute;
+        top: 0;
+        left: 0;
+      }
+      .detections {
+        flex: 1;
+        min-width: 300px;
+        background: #16213e;
+        padding: 20px;
+        border-radius: 10px;
+        border: 2px solid #f39c12;
+      }
+      .emoji-card {
+        background: #0f3460;
+        padding: 15px;
+        margin: 10px 0;
+        border-radius: 8px;
+        border-left: 4px solid #f39c12;
+      }
+      .emoji-name {
+        font-size: 18px;
+        font-weight: bold;
+        color: #f39c12;
+      }
+      .confidence {
+        color: #2ecc71;
+        margin-top: 5px;
+      }
+      button {
+        background: #f39c12;
+        color: #1a1a2e;
+        border: none;
+        padding: 12px 24px;
+        font-size: 16px;
+        border-radius: 5px;
+        cursor: pointer;
+        margin: 10px 5px;
+        font-weight: bold;
+      }
+      button:hover {
+        background: #e67e22;
+      }
+      button:disabled {
+        background: #555;
+        cursor: not-allowed;
+      }
+      .status {
+        padding: 10px;
+        background: #0f3460;
+        border-radius: 5px;
+        margin: 10px 0;
+      }
+      .loading {
+        color: #3498db;
+      }
+      .ready {
+        color: #2ecc71;
+      }
+    </style>
+  </head>
+  <body>
+    <h1>🎮 Clash Royale Emoji Detector</h1>
+
+    <div class="status" id="status">
+      <span class="loading">⏳ Loading models...</span>
+    </div>
+
+    <button id="startBtn" disabled>Start Detection</button>
+    <button id="stopBtn" disabled>Stop Detection</button>
+    <button id="screenshotBtn" disabled>Analyze Screenshot</button>
+
+    <div class="container">
+      <div class="video-container">
+        <video id="video" autoplay playsinline></video>
+        <canvas id="canvas"></canvas>
+      </div>
+
+      <div class="detections">
+        <h2>Detected Emojis</h2>
+        <div id="results">
+          <p>No emojis detected yet. Make expressions or show hand gestures!</p>
+        </div>
+      </div>
+    </div>
+
+    <script>
+      let faceLandmarksModel;
+      let handposeModel;
+      let video;
+      let canvas;
+      let ctx;
+      let isRunning = false;
+      let animationId;
+
+      const emojiDetections = new Map();
+
+      async function loadModels() {
+        const statusEl = document.getElementById("status");
+
+        try {
+          statusEl.innerHTML =
+            '<span class="loading">⏳ Loading face detection model...</span>';
+          faceLandmarksModel = await faceLandmarksDetection.createDetector(
+            faceLandmarksDetection.SupportedModels.MediaPipeFaceMesh,
+            {
+              runtime: "tfjs",
+              refineLandmarks: true,
+            },
+          );
+
+          statusEl.innerHTML =
+            '<span class="loading">⏳ Loading hand detection model...</span>';
+          handposeModel = await handpose.load();
+
+          statusEl.innerHTML =
+            '<span class="ready">✅ Models loaded! Click "Start Detection"</span>';
+          document.getElementById("startBtn").disabled = false;
+        } catch (error) {
+          statusEl.innerHTML = `<span style="color: #e74c3c;">❌ Error loading models: ${error.message}</span>`;
+          console.error("Model loading error:", error);
+        }
+      }
+
+      async function setupCamera() {
+        video = document.getElementById("video");
+        canvas = document.getElementById("canvas");
+        ctx = canvas.getContext("2d");
+
+        const stream = await navigator.mediaDevices.getUserMedia({
+          video: { width: 640, height: 480 },
+        });
+
+        video.srcObject = stream;
+
+        return new Promise((resolve) => {
+          video.onloadedmetadata = () => {
+            canvas.width = video.videoWidth;
+            canvas.height = video.videoHeight;
+            resolve();
+          };
+        });
+      }
+
+      function detectLaughExpression(landmarks) {
+        // Mouth landmarks indices for MediaPipe Face Mesh
+        const upperLip = landmarks[13];
+        const lowerLip = landmarks[14];
+        const leftMouth = landmarks[61];
+        const rightMouth = landmarks[291];
+
+        const mouthOpen = Math.abs(upperLip.y - lowerLip.y);
+        const mouthWidth = Math.abs(leftMouth.x - rightMouth.x);
+
+        const isLaughing = mouthOpen > 0.03 && mouthWidth > 0.05;
+        const confidence = Math.min(
+          (mouthOpen * 20 + mouthWidth * 10) / 2,
+          1.0,
+        );
+
+        return { detected: isLaughing, confidence };
+      }
+
+      function detectAngryExpression(landmarks) {
+        const leftEyebrow = landmarks[70];
+        const rightEyebrow = landmarks[300];
+        const leftEye = landmarks[159];
+        const rightEye = landmarks[386];
+        const upperLip = landmarks[13];
+        const lowerLip = landmarks[14];
+
+        const leftFurrow = leftEye.y - leftEyebrow.y;
+        const rightFurrow = rightEye.y - rightEyebrow.y;
+        const mouthTight = Math.abs(upperLip.y - lowerLip.y);
+
+        const isAngry =
+          (leftFurrow < 0.04 || rightFurrow < 0.04) && mouthTight < 0.02;
+        const confidence = Math.min(
+          (0.05 - (leftFurrow + rightFurrow) / 2) * 15,
+          1.0,
+        );
+
+        return { detected: isAngry, confidence: Math.max(0, confidence) };
+      }
+
+      function detectCryingExpression(landmarks) {
+        const leftMouth = landmarks[61];
+        const rightMouth = landmarks[291];
+        const upperLip = landmarks[13];
+
+        const mouthDroop = (leftMouth.y + rightMouth.y) / 2 - upperLip.y;
+        const isCrying = mouthDroop > 0.01;
+        const confidence = Math.min(mouthDroop * 50, 1.0);
+
+        return { detected: isCrying, confidence };
+      }
+
+      function countFingers(landmarks) {
+        const fingerTips = [4, 8, 12, 16, 20];
+        const fingerBases = [3, 6, 10, 14, 18];
+
+        let fingersUp = 0;
+
+        for (let i = 0; i < fingerTips.length; i++) {
+          const tip = landmarks[fingerTips[i]];
+          const base = landmarks[fingerBases[i]];
+
+          if (tip[1] < base[1]) {
+            fingersUp++;
+          }
+        }
+
+        return fingersUp;
+      }
+
+      async function detectEmojis() {
+        if (!isRunning) return;
+
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        emojiDetections.clear();
+
+        // Detect faces
+        const faces = await faceLandmarksModel.estimateFaces(video);
+
+        if (faces.length > 0) {
+          for (const face of faces) {
+            const landmarks = face.keypoints;
+
+            // Convert to normalized coordinates
+            const normalizedLandmarks = landmarks.map((lm) => ({
+              x: lm.x / canvas.width,
+              y: lm.y / canvas.height,
+            }));
+
+            // Check laugh
+            const laugh = detectLaughExpression(normalizedLandmarks);
+            if (laugh.detected) {
+              emojiDetections.set("HEE_HEE_HEE_HA", laugh.confidence);
+            }
+
+            // Check angry
+            const angry = detectAngryExpression(normalizedLandmarks);
+            if (angry.detected) {
+              emojiDetections.set("GRR_ANGRY", angry.confidence);
+            }
+
+            // Check crying
+            const crying = detectCryingExpression(normalizedLandmarks);
+            if (crying.detected) {
+              emojiDetections.set("CRYING_KING", crying.confidence);
+            }
+
+            // Draw face outline
+            ctx.strokeStyle = "#2ecc71";
+            ctx.lineWidth = 2;
+            landmarks.forEach((lm, i) => {
+              if (i === 0) {
+                ctx.beginPath();
+                ctx.arc(lm.x, lm.y, 1, 0, 2 * Math.PI);
+                ctx.stroke();
+              }
+            });
+          }
+        }
+
+        // Detect hands
+        const hands = await handposeModel.estimateHands(video);
+
+        if (hands.length > 0) {
+          for (const hand of hands) {
+            const fingerCount = countFingers(hand.landmarks);
+
+            if (fingerCount >= 6) {
+              emojiDetections.set(`NUMBER_${fingerCount}`, 0.9);
+            }
+
+            // Draw hand landmarks
+            ctx.fillStyle = "#f39c12";
+            hand.landmarks.forEach((lm) => {
+              ctx.beginPath();
+              ctx.arc(lm[0], lm[1], 3, 0, 2 * Math.PI);
+              ctx.fill();
+            });
+          }
+        }
+
+        updateResults();
+        animationId = requestAnimationFrame(detectEmojis);
+      }
+
+      function updateResults() {
+        const resultsEl = document.getElementById("results");
+
+        if (emojiDetections.size === 0) {
+          resultsEl.innerHTML =
+            "<p>No emojis detected. Try making expressions!</p>";
+          return;
+        }
+
+        let html = "";
+        emojiDetections.forEach((confidence, emoji) => {
+          const emojiIcons = {
+            HEE_HEE_HEE_HA: "😂",
+            GRR_ANGRY: "😠",
+            CRYING_KING: "😢",
+          };
+
+          const icon = emojiIcons[emoji] || "👋";
+          const percentage = (confidence * 100).toFixed(0);
+
+          html += `
+                    <div class="emoji-card">
+                        <div class="emoji-name">${icon} ${emoji.replace(/_/g, " ")}</div>
+                        <div class="confidence">Confidence: ${percentage}%</div>
+                    </div>
+                `;
+        });
+
+        resultsEl.innerHTML = html;
+      }
+
+      async function startDetection() {
+        if (isRunning) return;
+
+        try {
+          await setupCamera();
+          isRunning = true;
+          document.getElementById("startBtn").disabled = true;
+          document.getElementById("stopBtn").disabled = false;
+          document.getElementById("screenshotBtn").disabled = false;
+          detectEmojis();
+        } catch (error) {
+          alert("Camera access denied or error: " + error.message);
+        }
+      }
+
+      function stopDetection() {
+        isRunning = false;
+        if (animationId) {
+          cancelAnimationFrame(animationId);
+        }
+        if (video.srcObject) {
+          video.srcObject.getTracks().forEach((track) => track.stop());
+        }
+        document.getElementById("startBtn").disabled = false;
+        document.getElementById("stopBtn").disabled = true;
+        document.getElementById("screenshotBtn").disabled = true;
+      }
+
+      // For Chrome Extension: Analyze screenshot
+      async function analyzeScreenshot(imageData) {
+        const img = new Image();
+        img.src = imageData;
+
+        await new Promise((resolve) => (img.onload = resolve));
+
+        canvas.width = img.width;
+        canvas.height = img.height;
+        ctx.drawImage(img, 0, 0);
+
+        // Run detection on screenshot
+        const imageElement = canvas;
+        const faces = await faceLandmarksModel.estimateFaces(imageElement);
+        const hands = await handposeModel.estimateHands(imageElement);
+
+        // Process detections...
+        return { faces, hands };
+      }
+
+      // Event listeners
+      document
+        .getElementById("startBtn")
+        .addEventListener("click", startDetection);
+      document
+        .getElementById("stopBtn")
+        .addEventListener("click", stopDetection);
+
+      // Initialize
+      loadModels();
+
+      // EXPORT FOR CHROME EXTENSION
+      window.ClashRoyaleDetector = {
+        analyzeScreenshot,
+        detectEmojis,
+        loadModels,
+      };
+    </script>
+  </body>
+</html>

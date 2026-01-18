@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "heheheha",
+  "version": "2.1",
+  "description": "Battle for your search results! Win rhythm games to unlock content.",
+  "permissions": ["scripting", "storage"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"]
+    }
+  ],
+  "action": {
+    "default_title": "heheheha",
+    "default_popup": "popup.html"
+  }
+}
